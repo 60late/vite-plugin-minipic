@@ -192,8 +192,7 @@ const safetyWriteFile = (filePath: string, imgBuffer: Buffer) => {
  * @param {string} filePath
  * @param {Buffer} imgBuffer
  */
-const generateFileByCache = (imgInfo: ImgInfo) => {
-	const cacheFileName = generateCacheFileName(imgInfo, resolvedConfig.sharpOptions[imgInfo.newExt])
+const generateFileByCache = (imgInfo: ImgInfo, cacheFileName: string) => {
 	const imgBuffer = diskCache.get(cacheFileName)
 	recordsMap.set(imgInfo.oldFileName, {
 		isCache: true,
@@ -210,12 +209,14 @@ const generateFileByCache = (imgInfo: ImgInfo) => {
  * @param {SharpOption} compressOption
  * @return {string}
  */
-const generateCacheFileName = (imgInfo: ImgInfo, compressOption: SharpOption) => {
+const generateCacheFileName = (imgInfo: ImgInfo, compressOption: SharpOption, source: Uint8Array | string) => {
 	const { newFileName, newExt } = imgInfo
+	// Include the source content so a replaced file with the same name is not served from a stale cache entry.
+	const sourceHash = createHash('sha256').update(source).digest('hex')
 
 	const cacheName =
 		createHash('sha256')
-			.update(`${newFileName}${JSON.stringify(compressOption)}`)
+			.update(`${newFileName}${JSON.stringify(compressOption)}${sourceHash}`)
 			.digest('hex') +
 		'.' +
 		newExt
@@ -257,19 +258,19 @@ const handleGenerateImgFiles = async (imgFiles: string[], bundler?: OutputBundle
 		// convert situation: 1. bundle process 2. public directory when `convertPublic` is true
 		const imgInfo = getImgInfo(filePath, !!(bundler || resolvedConfig.convertPublic))
 
-		const cacheFileName = generateCacheFileName(imgInfo, resolvedConfig.sharpOptions[imgInfo.newExt])
-		const isUseCache: boolean = resolvedConfig.cache && diskCache.has(cacheFileName)
-
 		if (bundler) {
 			source = (bundler[filePath] as OutputAsset).source
 		} else {
 			source = new Uint8Array(await fs.readFileSync(filePath))
 		}
 
+		const cacheFileName = generateCacheFileName(imgInfo, resolvedConfig.sharpOptions[imgInfo.newExt], source)
+		const isUseCache: boolean = resolvedConfig.cache && diskCache.has(cacheFileName)
+
 		if (isUseCache) {
-			imgBuffer = await generateFileByCache(imgInfo)
+			imgBuffer = await generateFileByCache(imgInfo, cacheFileName)
 		} else {
-			imgBuffer = await generateFileByCompress(imgInfo, source)
+			imgBuffer = await generateFileByCompress(imgInfo, source, cacheFileName)
 		}
 
 		compressedFileNum += 1
@@ -342,7 +343,7 @@ const changePublicOutput = (imgInfo: ImgInfo, imgBuffer: Buffer) => {
  * @param {OutputBundle} bundler
  * @return {*}
  */
-const generateFileByCompress = async (imgInfo: ImgInfo, source: Uint8Array | string) => {
+const generateFileByCompress = async (imgInfo: ImgInfo, source: Uint8Array | string, cacheFileName: string) => {
 	const { oldFileName, newFileName, newExt } = imgInfo
 	const sharpConfig = handleSharpConfig({ ext: newExt })
 	const compressOption = resolvedConfig.sharpOptions[newExt]
@@ -357,7 +358,7 @@ const generateFileByCompress = async (imgInfo: ImgInfo, source: Uint8Array | str
 	const newSize = imgBuffer.byteLength
 	const compressRatio = (((oldSize - newSize) / oldSize) * 100).toFixed(2)
 	// Sometimes .png images will be larger after sharp.js processed,so only convert compressed files.
-	diskCache.set(generateCacheFileName(imgInfo, resolvedConfig.sharpOptions[imgInfo.newExt]), imgBuffer)
+	diskCache.set(cacheFileName, imgBuffer)
 	recordsMap.set(oldFileName, {
 		newSize,
 		oldSize,
